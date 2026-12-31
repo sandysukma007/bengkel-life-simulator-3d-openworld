@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta name="robots" content="noindex">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <link rel="icon" href="data:,">
+  <title>Bengkel 3D Open World</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #0d0d0f; color: #f7f0d6; font-family: system-ui, sans-serif; overflow: hidden; }
+    canvas { display: block; width: 100vw; height: 100vh; height: 100dvh; outline: none; touch-action: none; }
+    #muat { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; background: #0d0d0f; text-align: center; padding: 24px; }
+    #muat h1 { margin: 0; font-size: 40px; color: #f2c254; }
+    #muat p { margin: 0; max-width: 32em; line-height: 1.5; }
+    progress { width: min(420px, 80vw); height: 14px; accent-color: #f2c254; }
+    #penuh { position: fixed; left: 50%; top: 4px; transform: translateX(-50%); opacity: .55; background: #1c1c20; color: inherit; border: 1px solid #555; border-radius: 6px; padding: 5px 9px; line-height: 0; cursor: pointer; }
+    #penuh:hover, #penuh:focus-visible { opacity: 1; }
+  </style>
+</head>
+<body>
+  <canvas id="unity-canvas" tabindex="-1"></canvas>
+  <button id="penuh" title="Layar penuh" aria-label="Layar penuh" hidden><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M1 5V1h4M11 1h4v4M15 11v4h-4M5 15H1v-4"/></svg></button> <!-- ikon, bukan tulisan: bahasa di dalam game bisa diganti -->
+  <div id="muat">
+    <h1>Bengkel 3D</h1>
+    <progress id="bar" max="1" value="0" aria-label="Memuat game"></progress>
+    <p id="ket" role="status">Memuat game...</p>
+  </div>
+  <script src="Build/OpenWorld.loader.js"></script>
+  <script>
+    const el = id => document.getElementById(id);
+    const EN = !/^id\b/i.test(navigator.language || ""), kata = (id, en) => EN ? en : id; // sama dengan pilihan awal di dalam game
+    if (EN) { document.documentElement.lang = "en"; el("penuh").title = el("penuh").ariaLabel = "Fullscreen"; el("ket").textContent = "Loading game..."; el("bar").ariaLabel = "Loading game"; }
+    window.BAGIAN = { jumlah: 15, total: 193544610, potong: 16777216, mentah: 234995529, versi: "363E6004DC55" }; window.BAGIAN_HP = { jumlah: 17, total: 233275250, potong: 16777216, mentah: 276261856, versi: "8E883849D986" };
+    let DATA = "Build/OpenWorld.data.unityweb";
+    // HP tidak mengenal tekstur DXT milik laptop: tanpa paket ASTC semuanya dibongkar mentah dan memorinya habis.
+    if (window.BAGIAN_HP) {
+      const g = document.createElement("canvas").getContext("webgl2");
+      if (g && !g.getExtension("WEBGL_compressed_texture_s3tc") && g.getExtension("WEBGL_compressed_texture_astc")) { window.BAGIAN = BAGIAN_HP; DATA = DATA.replace(".data.", ".hp.data."); }
+      g?.getExtension("WEBGL_lose_context")?.loseContext();
+    }
+    const VERSI = window.BAGIAN ? "?" + BAGIAN.versi : "";
+    // Data dipecah saat build (BuatWeb.Pecah); diunduh sekali, disimpan di browser, dan dipakai lagi sampai versinya berubah.
+    async function ambilData() {
+      if (!window.BAGIAN) return DATA;
+      let masuk = 0;
+      // Nama simpanan memuat alamat halaman: situs utama & trial berada di domain yang sama. Tanpa simpanan (mode privat) tetap jalan, hanya mengunduh lagi.
+      const milik = "bengkel " + location.pathname.replace(/index\.html$/, "") + " ", nama = milik + BAGIAN.versi;
+      const lemari = await (async () => {
+        for (const k of await caches.keys()) if (k.startsWith(milik) && k !== nama) await caches.delete(k);
+        return caches.open(nama);
+      })().catch(() => null);
+      const data = new Uint8Array(BAGIAN.mentah);
+      let giliran = 0;
+      const jalur = async () => { // tiga jalur saja: potongan yang menunggu tidak menumpuk di memori HP
+        for (let i; (i = giliran++) < BAGIAN.jumlah;) {
+          const alamat = DATA + "." + i + "?" + BAGIAN.versi;
+          for (let coba = 1; ; coba++) { // koneksi putus atau simpanan rusak: potongan itu saja yang diulang
+            let dapat = 0;
+            const maju = n => { dapat += n; masuk += n; el("bar").value = 0.7 * masuk / BAGIAN.total; };
+            try {
+              let paket = await lemari?.match(alamat).then(r => r?.blob()).catch(() => null);
+              const baru = !paket;
+              if (baru) {
+                el("ket").textContent = kata("Mengunduh game. Cukup sekali, berikutnya langsung main.", "Downloading the game. Only once, next time you can play right away.");
+                const r = await fetch(alamat);
+                if (!r.ok) throw new Error("bagian " + i + ": " + r.status);
+                const isi = [], baca = r.body.getReader();
+                for (let q; !(q = await baca.read()).done;) { isi.push(q.value); maju(q.value.length); }
+                paket = new Blob(isi);
+              } else maju(paket.size);
+              const awal = new Uint8Array(await paket.slice(0, 2).arrayBuffer());
+              const gzip = awal[0] === 0x1f && awal[1] === 0x8b; // server bisa saja sudah membongkarnya
+              const isi = new Uint8Array(await (gzip ? new Response(paket.stream().pipeThrough(new DecompressionStream("gzip"))) : paket).arrayBuffer());
+              if (isi.length !== Math.min(BAGIAN.potong, BAGIAN.mentah - i * BAGIAN.potong)) throw new Error("bagian " + i + " tidak lengkap");
+              data.set(isi, i * BAGIAN.potong);
+              if (baru) await lemari?.put(alamat, new Response(paket)).catch(() => {}); // penyimpanan penuh: tetap main
+              break;
+            } catch (e) {
+              masuk -= dapat;
+              await lemari?.delete(alamat).catch(() => {});
+              if (coba === 5) throw e;
+              await new Promise(s => setTimeout(s, 1500 * coba));
+            }
+          }
+        }
+      };
+      await Promise.all([jalur(), jalur(), jalur()]);
+      // Loader Unity hanya menerima alamat: fetch ke alamat ini dijawab langsung dari memori, tanpa salinan kedua.
+      const ambil = window.fetch;
+      window.fetch = (u, o) => u === "blob:data" ? Promise.resolve({ headers: new Headers(), arrayBuffer: async () => data.buffer }) : ambil(u, o);
+      return "blob:data";
+    }
+    ambilData().then(dataUrl => createUnityInstance(el("unity-canvas"), {
+      dataUrl,
+      cacheControl: url => url.startsWith("blob:") ? "no-store" : VERSI ? "immutable" : "must-revalidate", // blob:data sudah disimpan per potongan di atas
+      frameworkUrl: "Build/OpenWorld.framework.js.unityweb" + VERSI,
+      codeUrl: "Build/OpenWorld.wasm.unityweb" + VERSI,
+      streamingAssetsUrl: "StreamingAssets",
+      companyName: "DefaultCompany",
+      productName: "Bengkel 3D",
+      productVersion: "1.0.0",
+      devicePixelRatio: Math.min(window.devicePixelRatio, 1.5), // layar rapat piksel terlalu berat
+    }, p => { el("bar").value = Math.max(el("bar").value, window.BAGIAN ? 0.7 + 0.3 * p : p); if (p >= 0.9) el("ket").textContent = kata("Menyiapkan bengkel...", "Setting up the workshop..."); }))
+      .then(u => { el("muat").remove(); el("penuh").hidden = false; el("penuh").onclick = () => { u.SetFullscreen(1); el("unity-canvas").focus(); }; })
+      .catch(e => { el("bar").hidden = true; el("ket").textContent = location.protocol === "file:" ? kata("Game Web tidak bisa dibuka langsung dari file. Buka lewat alamat website (http/https).", "The web game cannot be opened straight from a file. Open it through a website address (http/https).") : kata("Game gagal dimuat. Coba Chrome atau Edge versi terbaru di laptop. (", "The game failed to load. Try the latest Chrome or Edge on a laptop. (") + e + ")"; });
+  </script>
+</body>
+</html>
